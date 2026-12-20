@@ -38,18 +38,24 @@ jobs:
         run: |
           cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
 
-      - name: Deep diagnosis of faulting offset 0xc449b4
+      - name: Deep diagnosis at corrected offset 0xcf39b4
         run: |
           BIN=target/x86_64-unknown-linux-musl/release/rtk
           {
-            echo "=== nm symbols around 0xc449b4 ==="
-            nm -n "$BIN" 2>/dev/null | awk '{ a = strtonum("0x" $1); if (a >= 0xc44800 && a <= 0xc44c00) print }'
-            echo "=== bytes at the site (objdump, exact) ==="
-            objdump -d --start-address=0xc449a0 --stop-address=0xc449c0 "$BIN" | tail -12
-            echo "=== ymm census top functions ==="
-            objdump -d "$BIN" | grep -E '%ymm|%zmm' | cut -d: -f1 | tr -d ' ' |
-              while read -r a; do addr2line -e "$BIN" -f -C "$a" | head -1; done |
-              sort | uniq -c | sort -rn | head -25
+            echo "=== nm symbols 0xcf3000-0xcf4000 ==="
+            nm -n "$BIN" | python3 -c "
+import sys
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) >= 3:
+        try: a = int(parts[0], 16)
+        except ValueError: continue
+        if 0xcf3000 <= a <= 0xcf4000: print(line.rstrip())
+"
+            echo "=== addr2line at 0xcf39b4 (and neighbors) ==="
+            addr2line -e "$BIN" -f -C 0xcf39b4 0xcf39a0 0xcf39d8 || true
+            echo "=== objdump around the real site ==="
+            objdump -d --start-address=0xcf3960 --stop-address=0xcf3a10 "$BIN" | tail -30
           } > avx-diagnosis.txt
           cat avx-diagnosis.txt
 
