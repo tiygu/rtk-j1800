@@ -20,66 +20,77 @@ jobs:
           repository: rtk-ai/rtk
           ref: master
 
-      - name: Install Rust stable + musl target
+      - name: Probe compiler defaults (why does C code get AVX?)
+        run: |
+          echo "--- gcc version:"
+          gcc --version | head -1
+          echo "--- default march:"
+          gcc -Q --help=target 2>/dev/null | grep -E '^-march=|^  -march=' | head -3
+          echo "--- does plain -O3 C emit VEX? (baseline => 0)"
+          printf 'void f(char *d, char *s, long n){for(long i=0;i<n;i++)d[i]=s[i];}\n' > /tmp/t.c
+          gcc -O3 -xc /tmp/t.c -S -o /tmp/t.s
+          grep -cE 'vxor|vmovdq|%ymm' /tmp/t.s || echo 0
+          echo "--- musl libc.a VEX count (distro prebuilt):"
+          objdump -d /usr/lib/x86_64-linux-musl/libc.a 2>/dev/null | grep -cE 'vxorpd|vmovdq|%ymm' || true
+
+      - name: Install Rust stable + both targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: x86_64-unknown-linux-musl,x86_64-unknown-linux-gnu
 
       - name: Install musl toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools musl-dev
 
-      - name: Build with symbols (baseline x86-64)
+      - name: Build musl static (baseline forced via CFLAGS)
         env:
           RUSTFLAGS: "-C target-cpu=x86-64"
           CC_x86_64_unknown_linux_musl: musl-gcc
+          CFLAGS: "-O2 -march=x86-64"
+          CFLAGS_x86_64_unknown_linux_musl: "-O2 -march=x86-64"
           CARGO_PROFILE_RELEASE_STRIP: "false"
         run: |
           cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
+          echo "=== musl ymm count (was 11908) ==="
+          objdump -d target/x86_64-unknown-linux-musl/release/rtk | grep -cE '%ymm|%zmm' || true
 
-      - name: Deep diagnosis at corrected offset 0xcf39b4
+      - name: Build gnu dynamic (baseline forced via CFLAGS)
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+          CFLAGS: "-O2 -march=x86-64"
+          CARGO_PROFILE_RELEASE_STRIP: "false"
         run: |
-          BIN=target/x86_64-unknown-linux-musl/release/rtk
-          {
-            echo "=== nm symbols 0xcf3000-0xcf4000 ==="
-            nm -n "$BIN" | python3 -c "
-import sys
-for line in sys.stdin:
-    parts = line.split()
-    if len(parts) >= 3:
-        try: a = int(parts[0], 16)
-        except ValueError: continue
-        if 0xcf3000 <= a <= 0xcf4000: print(line.rstrip())
-"
-            echo "=== addr2line at 0xcf39b4 (and neighbors) ==="
-            addr2line -e "$BIN" -f -C 0xcf39b4 0xcf39a0 0xcf39d8 || true
-            echo "=== objdump around the real site ==="
-            objdump -d --start-address=0xcf3960 --stop-address=0xcf3a10 "$BIN" | tail -30
-          } > avx-diagnosis.txt
-          cat avx-diagnosis.txt
+          cargo build --release --package rtk --target x86_64-unknown-linux-gnu --locked
+          echo "=== gnu ymm count ==="
+          objdump -d target/x86_64-unknown-linux-gnu/release/rtk | grep -cE '%ymm|%zmm' || true
 
-      - name: Smoke test on the runner (real CPU)
+      - name: Smoke tests on the runner
         run: |
           target/x86_64-unknown-linux-musl/release/rtk --version
+          target/x86_64-unknown-linux-gnu/release/rtk --version
 
-      - name: Package (strip symbols, code unchanged)
+      - name: Package both
         run: |
-          cd target/x86_64-unknown-linux-musl/release
-          cp rtk rtk-final && strip rtk-final
+          cd target/x86_64-unknown-linux-musl/release && cp rtk rtk-final && strip rtk-final
           tar -czf "$GITHUB_WORKSPACE/rtk-j1800-x86_64-musl.tar.gz" rtk-final
+          cd ../../gnu/release && cp rtk rtk-final && strip rtk-final
+          tar -czf "$GITHUB_WORKSPACE/rtk-j1800-x86_64-gnu.tar.gz" rtk-final
 
-      - name: Upload artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rtk-j1800-x86_64-musl
-          path: rtk-j1800-x86_64-musl.tar.gz
+          name: rtk-j1800
+          path: |
+            rtk-j1800-x86_64-musl.tar.gz
+            rtk-j1800-x86_64-gnu.tar.gz
 
-      - name: Release (tag j1800) with diagnosis in body
+      - name: Release (tag j1800)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: j1800
           name: rtk baseline x86-64 (J1800 compatible)
-          files: rtk-j1800-x86_64-musl.tar.gz
-          body_path: avx-diagnosis.txt
+          files: |
+            rtk-j1800-x86_64-musl.tar.gz
+            rtk-j1800-x86_64-gnu.tar.gz
           make_latest: true
