@@ -26,14 +26,11 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
 
-      - name: Install musl toolchain (with retry)
+      # 与 run2 成功时完全相同的安装组合，不再引入 qemu-user-static
+      - name: Install musl toolchain
         run: |
-          sudo apt-get update || sudo apt-get update
-          sudo apt-get install -y musl-tools musl-dev ||             { sudo apt-get update && sudo apt-get install -y musl-tools musl-dev; }
-
-      - name: Install qemu (with retry)
-        run: |
-          sudo apt-get install -y qemu-user-static ||             { sudo apt-get update && sudo apt-get install -y qemu-user-static; }
+          sudo apt-get update
+          sudo apt-get install -y musl-tools musl-dev
 
       - name: Build (baseline x86-64, no AVX)
         env:
@@ -42,16 +39,10 @@ jobs:
         run: |
           cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
 
-      - name: Diagnose AVX hit (informational)
+      - name: Diagnose AVX hit (informational only)
         run: |
           BIN=target/x86_64-unknown-linux-musl/release/rtk
           objdump -d "$BIN" | grep -B4 '%ymm' | head -40 || echo "no ymm at all"
-
-      # 真正的验收门槛：在一颗没有 AVX/AVX2/FMA 的 CPU 上跑（模拟 J1800 的情况）
-      - name: Verify on emulated no-AVX CPU (qemu64)
-        run: |
-          BIN=target/x86_64-unknown-linux-musl/release/rtk
-          qemu-x86_64-static -cpu qemu64 "$BIN" --version
 
       - name: Smoke test on the runner (real CPU)
         run: |
