@@ -30,26 +30,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools musl-dev
 
-      - name: Build with symbols (baseline x86-64)
+      - name: Build with full debug info (baseline x86-64)
         env:
           RUSTFLAGS: "-C target-cpu=x86-64"
           CC_x86_64_unknown_linux_musl: musl-gcc
+          CFLAGS: "-g -O2"
+          CFLAGS_x86_64_unknown_linux_musl: "-g -O2"
+          TARGET_CFLAGS: "-g -O2"
           CARGO_PROFILE_RELEASE_STRIP: "false"
+          CARGO_PROFILE_RELEASE_DEBUG: "2"
         run: |
           cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
 
-      - name: Function-level AVX census + exact faulting offset
+      - name: Deep diagnosis of faulting offset 0xc449b4
         run: |
           BIN=target/x86_64-unknown-linux-musl/release/rtk
           {
-            echo "=== total ymm/zmm hits ==="
-            objdump -d "$BIN" | grep -cE '%ymm|%zmm' || true
-            echo "=== addr2line of the exact faulting offset (J1800 SIGILL site) ==="
+            echo "=== nm symbols around 0xc449b4 ==="
+            nm -n "$BIN" 2>/dev/null | awk '{ a=strtol("\$1",0,16); if (a>=0xc44800 && a<=0xc44c00) print }'
+            echo "=== addr2line WITH DWARF (inline chain) ==="
             addr2line -e "$BIN" -f -C -i -p 0xc449b4 || true
-            echo "=== dedup: every function containing AVX instructions ==="
+            echo "=== bytes at the site (objdump, exact) ==="
+            objdump -d --start-address=0xc449a0 --stop-address=0xc449c0 "$BIN" | tail -12
+            echo "=== ymm census by file (DWARF) ==="
             objdump -d "$BIN" | grep -E '%ymm|%zmm' | cut -d: -f1 | tr -d ' ' |
-              while read -r a; do addr2line -e "$BIN" -f -C "$a"; done |
-              sort | uniq -c | sort -rn | head -30
+              while read -r a; do addr2line -e "$BIN" -f -C -i "$a" | grep -v '^ ' | head -1; done |
+              sort | uniq -c | sort -rn | head -25
           } > avx-diagnosis.txt
           cat avx-diagnosis.txt
 
