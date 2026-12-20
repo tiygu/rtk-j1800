@@ -1,0 +1,71 @@
+name: Build rtk baseline x86-64 (no AVX, for Intel Celeron J1800)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    # 每周一 03:00 UTC 自动跟随上游最新 master 重新构建
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout rtk (upstream master)
+        uses: actions/checkout@v4
+        with:
+          repository: rtk-ai/rtk
+          ref: master
+
+      - name: Install Rust stable + musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl toolchain (C deps: sqlite, mimalloc)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools musl-dev
+
+      - name: Build (baseline x86-64, no AVX)
+        env:
+          RUSTFLAGS: "-C target-cpu=x86-64"
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
+
+      - name: Verify no AVX instructions in the binary
+        run: |
+          BIN=target/x86_64-unknown-linux-musl/release/rtk
+          if objdump -d "$BIN" | grep -E '%ymm|%zmm'; then
+            echo "::error::AVX instructions found - build config is wrong"
+            exit 1
+          fi
+          echo "OK: no AVX/AVX2 instructions"
+
+      - name: Smoke test on the runner
+        run: |
+          target/x86_64-unknown-linux-musl/release/rtk --version
+
+      - name: Package
+        run: |
+          cd target/x86_64-unknown-linux-musl/release
+          tar -czf "$GITHUB_WORKSPACE/rtk-j1800-x86_64-musl.tar.gz" rtk
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtk-j1800-x86_64-musl
+          path: rtk-j1800-x86_64-musl.tar.gz
+
+      - name: Release (tag j1800)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: j1800
+          name: rtk baseline x86-64 (J1800 compatible)
+          files: rtk-j1800-x86_64-musl.tar.gz
+          make_latest: true
