@@ -5,7 +5,6 @@ on:
   push:
     branches: [main]
   schedule:
-    # 每周一 03:00 UTC 自动跟随上游最新 master 重新构建
     - cron: "0 3 * * 1"
 
 permissions:
@@ -26,32 +25,46 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
 
-      # 与 run2 成功时完全相同的安装组合，不再引入 qemu-user-static
       - name: Install musl toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y musl-tools musl-dev
 
-      - name: Build (baseline x86-64, no AVX)
+      # 保留符号编译，用于 addr2line 定位
+      - name: Build with symbols (baseline x86-64)
         env:
           RUSTFLAGS: "-C target-cpu=x86-64"
           CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_PROFILE_RELEASE_STRIP: "false"
         run: |
           cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
 
-      - name: Diagnose AVX hit (informational only)
+      - name: Locate every AVX instruction source (addr2line)
         run: |
           BIN=target/x86_64-unknown-linux-musl/release/rtk
-          objdump -d "$BIN" | grep -B4 '%ymm' | head -40 || echo "no ymm at all"
+          {
+            echo "=== total ymm/zmm hits ==="
+            objdump -d "$BIN" | grep -cE '%ymm|%zmm' || true
+            echo "=== first 40 AVX instructions: function <- file ==="
+            objdump -d "$BIN" | grep -E '%ymm|%zmm' | cut -d: -f1 | tr -d ' ' | head -40 |
+            while read -r a; do
+              addr2line -e "$BIN" -f -C "$a" | paste -sd ' | ' -
+            done
+          } > avx-diagnosis.txt
+          cat avx-diagnosis.txt
 
       - name: Smoke test on the runner (real CPU)
         run: |
           target/x86_64-unknown-linux-musl/release/rtk --version
 
-      - name: Package
+      - name: Package (strip symbols, code unchanged)
         run: |
           cd target/x86_64-unknown-linux-musl/release
-          tar -czf "$GITHUB_WORKSPACE/rtk-j1800-x86_64-musl.tar.gz" rtk
+          cp rtk rtk-final && strip rtk-final
+          tar -czf "$GITHUB_WORKSPACE/rtk-j1800-x86_64-musl.tar.gz" rtk-final
+          cd "$GITHUB_WORKSPACE"
+          mv rtk-j1800-x86_64-musl.tar.gz /tmp/ 2>/dev/null || true
+          tar -czf rtk-j1800-x86_64-musl.tar.gz -C target/x86_64-unknown-linux-musl/release rtk-final
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -59,10 +72,11 @@ jobs:
           name: rtk-j1800-x86_64-musl
           path: rtk-j1800-x86_64-musl.tar.gz
 
-      - name: Release (tag j1800)
+      - name: Release (tag j1800) with diagnosis in body
         uses: softprops/action-gh-release@v2
         with:
           tag_name: j1800
           name: rtk baseline x86-64 (J1800 compatible)
           files: rtk-j1800-x86_64-musl.tar.gz
+          body_path: avx-diagnosis.txt
           make_latest: true
