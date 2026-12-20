@@ -30,7 +30,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools musl-dev
 
-      # 保留符号编译，用于 addr2line 定位
       - name: Build with symbols (baseline x86-64)
         env:
           RUSTFLAGS: "-C target-cpu=x86-64"
@@ -39,17 +38,18 @@ jobs:
         run: |
           cargo build --release --package rtk --target x86_64-unknown-linux-musl --locked
 
-      - name: Locate every AVX instruction source (addr2line)
+      - name: Function-level AVX census + exact faulting offset
         run: |
           BIN=target/x86_64-unknown-linux-musl/release/rtk
           {
             echo "=== total ymm/zmm hits ==="
             objdump -d "$BIN" | grep -cE '%ymm|%zmm' || true
-            echo "=== first 40 AVX instructions: function <- file ==="
-            objdump -d "$BIN" | grep -E '%ymm|%zmm' | cut -d: -f1 | tr -d ' ' | head -40 |
-            while read -r a; do
-              addr2line -e "$BIN" -f -C "$a" | paste -sd ' | ' -
-            done
+            echo "=== addr2line of the exact faulting offset (J1800 SIGILL site) ==="
+            addr2line -e "$BIN" -f -C -i -p 0xc449b4 || true
+            echo "=== dedup: every function containing AVX instructions ==="
+            objdump -d "$BIN" | grep -E '%ymm|%zmm' | cut -d: -f1 | tr -d ' ' |
+              while read -r a; do addr2line -e "$BIN" -f -C "$a"; done |
+              sort | uniq -c | sort -rn | head -30
           } > avx-diagnosis.txt
           cat avx-diagnosis.txt
 
@@ -62,9 +62,6 @@ jobs:
           cd target/x86_64-unknown-linux-musl/release
           cp rtk rtk-final && strip rtk-final
           tar -czf "$GITHUB_WORKSPACE/rtk-j1800-x86_64-musl.tar.gz" rtk-final
-          cd "$GITHUB_WORKSPACE"
-          mv rtk-j1800-x86_64-musl.tar.gz /tmp/ 2>/dev/null || true
-          tar -czf rtk-j1800-x86_64-musl.tar.gz -C target/x86_64-unknown-linux-musl/release rtk-final
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
