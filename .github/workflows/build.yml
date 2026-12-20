@@ -43,7 +43,7 @@ jobs:
           BIN=target/x86_64-unknown-linux-musl/release/rtk
           {
             echo "=== nm symbols around 0xc449b4 ==="
-            nm -n "$BIN" 2>/dev/null | awk '{ a=strtol("\$1",0,16); if (a>=0xc44800 && a<=0xc44c00) print }'
+            nm -n "$BIN" 2>/dev/null | awk '{ a = strtonum("0x" $1); if (a >= 0xc44800 && a <= 0xc44c00) print }'
             echo "=== bytes at the site (objdump, exact) ==="
             objdump -d --start-address=0xc449a0 --stop-address=0xc449c0 "$BIN" | tail -12
             echo "=== ymm census top functions ==="
